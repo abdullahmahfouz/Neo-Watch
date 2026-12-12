@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Bean;
 // infrastructure needs a CacheManager bean at context startup even when the slice never actually
 // invokes a @Cacheable method, so this satisfies that with a no-op stand-in.
 @TestConfiguration
-class NoOpCacheManagerConfig {
+public class NoOpCacheManagerConfig {
 
     @Bean
     CacheManager cacheManager() {

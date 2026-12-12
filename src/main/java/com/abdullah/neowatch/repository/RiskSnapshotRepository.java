@@ -1,5 +1,6 @@
 package com.abdullah.neowatch.repository;
 
+import com.abdullah.neowatch.model.Asteroid;
 import com.abdullah.neowatch.model.RiskSnapshot;
 import org.springframework.data.jpa.repository.JpaRepository;
 
@@ -17,4 +18,7 @@ public interface RiskSnapshotRepository extends JpaRepository<RiskSnapshot, Long
     // before CloseApproachRepository's equivalent delete, since this row's FK to CloseApproach
     // would otherwise block deleting the approach first.
     void deleteByCloseApproach_ApproachDateBefore(LocalDate date);
+
+    // Used when AsteroidService removes a duplicate or orphaned asteroid row
+    void deleteByAsteroid(Asteroid asteroid);
 }

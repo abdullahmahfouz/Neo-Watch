@@ -23,4 +23,8 @@ public interface CloseApproachRepository extends JpaRepository<CloseApproach, Lo
     // ingests. Must run after RiskSnapshotRepository's equivalent delete, since RiskSnapshot
     // holds a FK to CloseApproach.
     void deleteByApproachDateBefore(LocalDate date);
+
+    // Used when AsteroidService removes a duplicate asteroid row; must run after
+    // RiskSnapshotRepository.deleteByAsteroid for the same FK reason as above
+    void deleteByAsteroid(Asteroid asteroid);
 }

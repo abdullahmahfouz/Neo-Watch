@@ -102,6 +102,13 @@
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- In-memory database so the context-load and repository tests run on a fresh clone,
+		     without the real Postgres/Redis the app needs in production -->
+		<dependency>
+			<groupId>com.h2database</groupId>
+			<artifactId>h2</artifactId>
+			<scope>test</scope>
+		</dependency>
 		<!-- must NOT be optional=true: spring-boot-maven-plugin drops optional deps from the repackaged jar,
 		     which silently kills .env loading at runtime with no error -->
 		<dependency>

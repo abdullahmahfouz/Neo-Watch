@@ -18,8 +18,9 @@ public class Asteroid implements Serializable {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    // NASA's own identifier for this object, e.g. "2000433" — not currently unique-constrained,
-    // so re-ingesting the feed creates duplicate rows rather than updating existing ones
+    // NASA's own identifier for this object, e.g. "2000433". Not unique-constrained at the DB
+    // level; AsteroidService keeps it unique instead (find-or-create on ingest, an advisory lock
+    // so two ingests can't race, and a cleanup pass that merges any duplicates left over)
     private String nasaId;
     private String name;
     private Double estimatedDiameterMinKm;

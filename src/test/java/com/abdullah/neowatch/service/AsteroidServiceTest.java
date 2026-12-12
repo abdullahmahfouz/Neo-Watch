@@ -1,6 +1,7 @@
 package com.abdullah.neowatch.service;
 
 import com.abdullah.neowatch.client.NasaClient;
+import com.abdullah.neowatch.dto.DashboardRow;
 import com.abdullah.neowatch.model.Asteroid;
 import com.abdullah.neowatch.model.CloseApproach;
 import com.abdullah.neowatch.model.RiskSnapshot;
@@ -19,6 +20,7 @@ import java.util.NoSuchElementException;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -26,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -245,7 +248,8 @@ class AsteroidServiceTest {
         Asteroid fetched = fetchedAsteroidWithApproach("2101955", approachDate);
 
         when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of(fetched));
-        when(asteroidRepository.findByNasaId("2101955")).thenReturn(Optional.empty());
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("2101955")).thenReturn(List.of());
         when(asteroidRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(closeApproachRepository.findByAsteroidAndApproachDate(any(), any())).thenReturn(Optional.empty());
         when(closeApproachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -282,7 +286,8 @@ class AsteroidServiceTest {
         existing.setNasaId("2101955");
 
         when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of(fetched));
-        when(asteroidRepository.findByNasaId("2101955")).thenReturn(Optional.of(existing));
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("2101955")).thenReturn(List.of(existing));
         when(asteroidRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(closeApproachRepository.findByAsteroidAndApproachDate(any(), any())).thenReturn(Optional.empty());
         when(closeApproachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -305,7 +310,8 @@ class AsteroidServiceTest {
         existingApproach.setId(7L);
 
         when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of(fetched));
-        when(asteroidRepository.findByNasaId("2101955")).thenReturn(Optional.empty());
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("2101955")).thenReturn(List.of());
         when(asteroidRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(closeApproachRepository.findByAsteroidAndApproachDate(any(), any())).thenReturn(Optional.of(existingApproach));
         when(closeApproachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -407,5 +413,149 @@ class AsteroidServiceTest {
         when(riskSnapshotRepository.findByAsteroidIdOrderByCalculatedAtAsc(1L)).thenReturn(history);
 
         assertSame(history, asteroidService.getImpactEnergyHistory(1L));
+    }
+
+    // --- Duplicate / orphan handling (the live dashboard was listing the same asteroid twice,
+    // plus dozens of "0.00 Mt, no approach" rows) ---
+
+    private Asteroid row(long id, String nasaId) {
+        Asteroid asteroid = new Asteroid();
+        asteroid.setId(id);
+        asteroid.setNasaId(nasaId);
+        asteroid.setName("Row " + id);
+        asteroid.setEstimatedDiameterMinKm(0.2);
+        asteroid.setEstimatedDiameterMaxKm(0.4);
+        asteroid.setIsPotentiallyHazardous(true);
+        return asteroid;
+    }
+
+    private CloseApproach approachOn(Asteroid asteroid, LocalDate date) {
+        CloseApproach approach = new CloseApproach();
+        approach.setAsteroid(asteroid);
+        approach.setApproachDate(date);
+        approach.setRelativeVelocityKmh(50_000.0);
+        approach.setMissDistanceKm(1_000_000.0);
+        return approach;
+    }
+
+    @Test
+    void ingestSkipsWhenAnotherIngestHoldsTheLock() {
+        AsteroidService asteroidService = newService();
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(false);
+
+        List<Asteroid> saved = asteroidService.ingestTodayAsteroids();
+
+        assertTrue(saved.isEmpty());
+        verifyNoInteractions(nasaClient, closeApproachRepository, riskSnapshotRepository);
+        verify(asteroidRepository, never()).save(any());
+    }
+
+    @Test
+    void ingestRemovesDuplicateRowsAndKeepsTheOldest() {
+        AsteroidService asteroidService = newService();
+        Asteroid oldest = row(1739L, "3183851");
+        Asteroid duplicate = row(1740L, "3183851");
+
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(asteroidRepository.findDuplicateNasaIds()).thenReturn(List.of("3183851"));
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("3183851")).thenReturn(List.of(oldest, duplicate));
+        when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of());
+
+        asteroidService.ingestTodayAsteroids();
+
+        verify(riskSnapshotRepository).deleteByAsteroid(duplicate);
+        verify(closeApproachRepository).deleteByAsteroid(duplicate);
+        verify(asteroidRepository).delete(duplicate);
+        verify(asteroidRepository, never()).delete(oldest);
+    }
+
+    @Test
+    void ingestUpdatesTheOldestRowWhenDuplicatesStillExist() {
+        AsteroidService asteroidService = newService();
+        Asteroid fetched = fetchedAsteroidWithApproach("2101955", LocalDate.of(2026, 8, 22));
+        Asteroid oldest = row(10L, "2101955");
+        Asteroid newer = row(11L, "2101955");
+
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of(fetched));
+        // Before this fix the lookup returned an Optional, which throws on two rows and failed
+        // the whole ingest; now it must pick the oldest row and carry on.
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("2101955")).thenReturn(List.of(oldest, newer));
+        when(asteroidRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(closeApproachRepository.findByAsteroidAndApproachDate(any(), any())).thenReturn(Optional.empty());
+        when(closeApproachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        List<Asteroid> saved = asteroidService.ingestTodayAsteroids();
+
+        assertEquals(1, saved.size());
+        assertEquals(10L, saved.get(0).getId());
+    }
+
+    @Test
+    void ingestPrunesAsteroidsLeftWithNoApproaches() {
+        AsteroidService asteroidService = newService();
+        Asteroid fetched = fetchedAsteroidWithApproach("2101955", LocalDate.now());
+        Asteroid orphan = row(1L, "2221455");
+
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of(fetched));
+        when(asteroidRepository.findByNasaIdOrderByIdAsc("2101955")).thenReturn(List.of());
+        when(asteroidRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(closeApproachRepository.findByAsteroidAndApproachDate(any(), any())).thenReturn(Optional.empty());
+        when(closeApproachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(asteroidRepository.findWithoutApproaches()).thenReturn(List.of(orphan));
+
+        asteroidService.ingestTodayAsteroids();
+
+        verify(riskSnapshotRepository).deleteByAsteroid(orphan);
+        verify(asteroidRepository).deleteAll(List.of(orphan));
+    }
+
+    @Test
+    void ingestDoesNotPruneWhenTheFeedCameBackEmpty() {
+        AsteroidService asteroidService = newService();
+        when(asteroidRepository.tryAcquireAdvisoryLock(AsteroidService.INGEST_LOCK_KEY)).thenReturn(true);
+        when(nasaClient.fetchTodayAsteroids()).thenReturn(List.of());
+
+        asteroidService.ingestTodayAsteroids();
+
+        verify(asteroidRepository, never()).findWithoutApproaches();
+        verify(closeApproachRepository, never()).deleteByApproachDateBefore(any());
+    }
+
+    @Test
+    void dashboardSkipsAsteroidsWithNoRecordedApproach() {
+        AsteroidService asteroidService = newService();
+        Asteroid withApproach = row(1L, "A");
+        Asteroid stale = row(2L, "B");
+
+        when(asteroidRepository.findWithApproachBetween(any(), any())).thenReturn(List.of(withApproach));
+        when(asteroidRepository.findByIsPotentiallyHazardousTrue()).thenReturn(List.of(withApproach, stale));
+        when(closeApproachRepository.findByAsteroidId(1L)).thenReturn(List.of(approachOn(withApproach, LocalDate.now())));
+        when(closeApproachRepository.findByAsteroidId(2L)).thenReturn(List.of());
+
+        List<DashboardRow> rows = asteroidService.getDashboardRows();
+
+        assertEquals(1, rows.size());
+        assertEquals("A", rows.get(0).asteroid().getNasaId());
+        assertTrue(rows.get(0).impactEnergyMt() > 0);
+    }
+
+    @Test
+    void dashboardShowsEachNasaObjectOnceEvenIfTheDatabaseHasDuplicates() {
+        AsteroidService asteroidService = newService();
+        Asteroid first = row(1739L, "3183851");
+        Asteroid duplicate = row(1740L, "3183851");
+
+        when(asteroidRepository.findWithApproachBetween(any(), any())).thenReturn(List.of(first, duplicate));
+        when(asteroidRepository.findByIsPotentiallyHazardousTrue()).thenReturn(List.of(first, duplicate));
+        when(closeApproachRepository.findByAsteroidId(1739L))
+                .thenReturn(List.of(approachOn(first, LocalDate.now().plusDays(5))));
+
+        List<DashboardRow> rows = asteroidService.getDashboardRows();
+
+        assertEquals(1, rows.size());
+        assertEquals(1739L, rows.get(0).asteroid().getId());
+        assertFalse(rows.get(0).approach() == null);
     }
 }

@@ -8,6 +8,8 @@ import com.abdullah.neowatch.model.RiskSnapshot;
 import com.abdullah.neowatch.repository.AsteroidRepository;
 import com.abdullah.neowatch.repository.CloseApproachRepository;
 import com.abdullah.neowatch.repository.RiskSnapshotRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -45,6 +47,12 @@ public class AsteroidService {
     // impact energy in TNT-equivalent terms).
     private static final double JOULES_PER_MEGATON_TNT = 4.184e15;
 
+    // Arbitrary but fixed key for the Postgres advisory lock that keeps ingests from overlapping
+    // (ASCII "NEOW"). Any other code taking an advisory lock must not reuse it.
+    static final long INGEST_LOCK_KEY = 0x4E454F57L;
+
+    private static final Logger log = LoggerFactory.getLogger(AsteroidService.class);
+
     private final NasaClient nasaClient;
     private final AsteroidRepository asteroidRepository;
     private final CloseApproachRepository closeApproachRepository;
@@ -68,6 +76,17 @@ public class AsteroidService {
     @CacheEvict(value = {"hazardousAsteroids", "upcomingAsteroids", "approachHistory", "impactEnergy",
             "impactEnergyHistory", "dashboardRows"}, allEntries = true)
     public List<Asteroid> ingestTodayAsteroids() {
+        // Two ingests running at once (the midnight job on more than one app instance, or a
+        // manual /ingest during it) would each see "no row for this nasaId yet" and both insert
+        // one — that's how duplicate asteroids got into the live database. The lock serialises
+        // them; whichever loses simply skips, since the winner is ingesting the same feed.
+        if (!asteroidRepository.tryAcquireAdvisoryLock(INGEST_LOCK_KEY)) {
+            log.info("Skipping ingest: another ingest is already running");
+            return List.of();
+        }
+
+        removeDuplicateAsteroids();
+
         List<Asteroid> fetchedAsteroids = nasaClient.fetchTodayAsteroids();
 
         List<Asteroid> savedAsteroids = new ArrayList<>();
@@ -96,16 +115,44 @@ public class AsteroidService {
     // RiskSnapshot even faster since a fresh snapshot is appended on every ingest with no dedup
     // (see recordImpactEnergySnapshot). Snapshots must be deleted first — RiskSnapshot holds the FK to
     // CloseApproach, so deleting approaches first would fail.
+    //
+    // Asteroids are pruned too once they have no approach left: before this, hazardous objects
+    // whose approaches had aged out stayed in the table forever, and the dashboard listed them
+    // as "0.00 Mt, closest approach —" rows that crowded out the real data.
     private void pruneOldData() {
         LocalDate cutoff = LocalDate.now().minusDays(RETENTION_DAYS);
         riskSnapshotRepository.deleteByCloseApproach_ApproachDateBefore(cutoff);
         closeApproachRepository.deleteByApproachDateBefore(cutoff);
+
+        List<Asteroid> orphans = asteroidRepository.findWithoutApproaches();
+        for (Asteroid orphan : orphans) {
+            riskSnapshotRepository.deleteByAsteroid(orphan);
+        }
+        asteroidRepository.deleteAll(orphans);
+    }
+
+    // Collapses any nasaId that has more than one row back to its oldest row, deleting the
+    // extra rows along with their approaches and snapshots. Runs at the start of every ingest,
+    // so data duplicated before the ingest lock existed gets cleaned up by the next ingest;
+    // the oldest row's approaches are then refreshed by the ingest itself.
+    private void removeDuplicateAsteroids() {
+        for (String nasaId : asteroidRepository.findDuplicateNasaIds()) {
+            List<Asteroid> rows = asteroidRepository.findByNasaIdOrderByIdAsc(nasaId);
+            for (Asteroid duplicate : rows.subList(1, rows.size())) {
+                riskSnapshotRepository.deleteByAsteroid(duplicate);
+                closeApproachRepository.deleteByAsteroid(duplicate);
+                asteroidRepository.delete(duplicate);
+            }
+            log.info("Removed {} duplicate row(s) for asteroid {}", rows.size() - 1, nasaId);
+        }
     }
 
     // Find-or-create by nasaId so re-ingesting the same asteroid updates its existing row
     // instead of inserting a duplicate
     private Asteroid upsertAsteroid(Asteroid fetched) {
-        Asteroid asteroid = asteroidRepository.findByNasaId(fetched.getNasaId())
+        Asteroid asteroid = asteroidRepository.findByNasaIdOrderByIdAsc(fetched.getNasaId())
+                .stream()
+                .findFirst()
                 .orElseGet(Asteroid::new);
         asteroid.setNasaId(fetched.getNasaId());
         asteroid.setName(fetched.getName());
@@ -235,21 +282,28 @@ public class AsteroidService {
     // approaches once and reusing that same list for both the next-approach pick and the
     // impact energy estimate also avoids getImpactEnergyMt()'s redundant re-fetch of the same
     // data.
+    //
+    // Keyed on NASA's id rather than our row id, and skips asteroids with no recorded approach,
+    // so the dashboard stays clean even before the next ingest has cleaned up duplicate or
+    // orphaned rows (one row per real object, and never a row with no date and no energy).
     @Cacheable("dashboardRows")
     public List<DashboardRow> getDashboardRows() {
         LocalDate today = LocalDate.now();
 
-        Map<Long, Asteroid> byId = new LinkedHashMap<>();
+        Map<String, Asteroid> byNasaId = new LinkedHashMap<>();
         for (Asteroid asteroid : asteroidRepository.findWithApproachBetween(today, today.plusDays(7))) {
-            byId.put(asteroid.getId(), asteroid);
+            byNasaId.putIfAbsent(dedupKey(asteroid), asteroid);
         }
         for (Asteroid asteroid : asteroidRepository.findByIsPotentiallyHazardousTrue()) {
-            byId.put(asteroid.getId(), asteroid);
+            byNasaId.putIfAbsent(dedupKey(asteroid), asteroid);
         }
 
         List<DashboardRow> rows = new ArrayList<>();
-        for (Asteroid asteroid : byId.values()) {
+        for (Asteroid asteroid : byNasaId.values()) {
             List<CloseApproach> approaches = closeApproachRepository.findByAsteroidId(asteroid.getId());
+            if (approaches.isEmpty()) {
+                continue;
+            }
 
             CloseApproach nextApproach = approaches.stream()
                     .sorted(Comparator.comparing(CloseApproach::getApproachDate))
@@ -269,5 +323,9 @@ public class AsteroidService {
             rows.add(new DashboardRow(asteroid, nextApproach, impactEnergyMt));
         }
         return rows;
+    }
+
+    private static String dedupKey(Asteroid asteroid) {
+        return asteroid.getNasaId() != null ? asteroid.getNasaId() : "row-" + asteroid.getId();
     }
 }
