@@ -531,8 +531,8 @@ class AsteroidServiceTest {
 
         when(asteroidRepository.findWithApproachBetween(any(), any())).thenReturn(List.of(withApproach));
         when(asteroidRepository.findByIsPotentiallyHazardousTrue()).thenReturn(List.of(withApproach, stale));
-        when(closeApproachRepository.findByAsteroidId(1L)).thenReturn(List.of(approachOn(withApproach, LocalDate.now())));
-        when(closeApproachRepository.findByAsteroidId(2L)).thenReturn(List.of());
+        when(closeApproachRepository.findByAsteroidIds(List.of(1L, 2L)))
+                .thenReturn(List.of(approachOn(withApproach, LocalDate.now())));
 
         List<DashboardRow> rows = asteroidService.getDashboardRows();
 
@@ -549,7 +549,7 @@ class AsteroidServiceTest {
 
         when(asteroidRepository.findWithApproachBetween(any(), any())).thenReturn(List.of(first, duplicate));
         when(asteroidRepository.findByIsPotentiallyHazardousTrue()).thenReturn(List.of(first, duplicate));
-        when(closeApproachRepository.findByAsteroidId(1739L))
+        when(closeApproachRepository.findByAsteroidIds(List.of(1739L)))
                 .thenReturn(List.of(approachOn(first, LocalDate.now().plusDays(5))));
 
         List<DashboardRow> rows = asteroidService.getDashboardRows();

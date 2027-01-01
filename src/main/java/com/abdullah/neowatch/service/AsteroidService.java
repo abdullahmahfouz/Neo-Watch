@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 // Coordinates fetching the current NEO feed from NASA (NasaClient) and persisting it
 // (AsteroidRepository, CloseApproachRepository, RiskSnapshotRepository); kept thin on purpose
@@ -278,10 +279,9 @@ public class AsteroidService {
     // Queries the repositories directly rather than calling getUpcomingAsteroids() /
     // getHazardousAsteroids() / getApproachHistory() / getImpactEnergyMt() on `this` — self-
     // invocation within the same bean bypasses Spring's proxy, so those methods'
-    // @Cacheable would silently never fire if called from here. Fetching each asteroid's
-    // approaches once and reusing that same list for both the next-approach pick and the
-    // impact energy estimate also avoids getImpactEnergyMt()'s redundant re-fetch of the same
-    // data.
+    // @Cacheable would silently never fire if called from here. Every asteroid's approaches come
+    // from one query, and each asteroid's list is reused for both the next-approach pick and the
+    // impact energy estimate, so the number of queries doesn't grow with the number of asteroids.
     //
     // Keyed on NASA's id rather than our row id, and skips asteroids with no recorded approach,
     // so the dashboard stays clean even before the next ingest has cleaned up duplicate or
@@ -298,9 +298,14 @@ public class AsteroidService {
             byNasaId.putIfAbsent(dedupKey(asteroid), asteroid);
         }
 
+        List<Long> asteroidIds = byNasaId.values().stream().map(Asteroid::getId).toList();
+        Map<Long, List<CloseApproach>> approachesByAsteroidId = closeApproachRepository.findByAsteroidIds(asteroidIds)
+                .stream()
+                .collect(Collectors.groupingBy(approach -> approach.getAsteroid().getId()));
+
         List<DashboardRow> rows = new ArrayList<>();
         for (Asteroid asteroid : byNasaId.values()) {
-            List<CloseApproach> approaches = closeApproachRepository.findByAsteroidId(asteroid.getId());
+            List<CloseApproach> approaches = approachesByAsteroidId.getOrDefault(asteroid.getId(), List.of());
             if (approaches.isEmpty()) {
                 continue;
             }
