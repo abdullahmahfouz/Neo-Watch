@@ -7,8 +7,7 @@ for the full feature list and backend details.
 
 Talks to the Spring Boot backend in the repo root, mainly over its single
 `GET /api/neo/dashboard` endpoint (everything the dashboard needs in one
-request) plus a couple of per-asteroid endpoints for the detail page, and
-`GET /ingest` to trigger a manual data pull.
+request) plus a couple of per-asteroid endpoints for the detail page.
 
 ## Tech stack
 
@@ -46,7 +45,7 @@ npm run dev
 
 Starts on `localhost:5173`. Data comes from whatever's already in the
 backend's database — there's no manual-refresh control in the UI; the
-backend's own midnight cron job (or a manual `GET /ingest` on the backend
+backend's own midnight cron job (or a manual `POST /ingest` on the backend
 directly) is what pulls fresh data from NASA.
 
 ## Production build
