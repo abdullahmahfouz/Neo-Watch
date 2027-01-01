@@ -16,7 +16,7 @@ class IngestKeyFilterTest {
             throws Exception {
         IngestKeyFilter filter = new IngestKeyFilter();
         ReflectionTestUtils.setField(filter, "ingestKey", key);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", path);
+        MockHttpServletRequest request = new MockHttpServletRequest("/ingest".equals(path) ? "POST" : "GET", path);
         if (headerValue != null) {
             request.addHeader("X-Ingest-Key", headerValue);
         }
@@ -41,6 +41,14 @@ class IngestKeyFilterTest {
 
         assertEquals(401, response.getStatus());
         assertNull(chain.getRequest());
+    }
+
+    @Test
+    void letsIngestThroughWithTheRightKey() throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = run("secret", "/ingest", "secret", response);
+
+        assertNotNull(chain.getRequest());
     }
 
     @Test

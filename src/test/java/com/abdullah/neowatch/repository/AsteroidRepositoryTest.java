@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @Import(NoOpCacheManagerConfig.class)
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:neowatch-repo;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
-        "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.jpa.show-sql=false",
 })
 class AsteroidRepositoryTest {

@@ -12,7 +12,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.Set;
+import java.security.MessageDigest;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 // Gates /ingest and /test-nasa behind X-Ingest-Key when app.ingest-key (env INGEST_KEY) is set, since it
 // calls the real NASA API using our key and writes to the database — left open by default
@@ -26,22 +28,20 @@ import java.util.Set;
 @Order(Ordered.HIGHEST_PRECEDENCE + 2)
 public class IngestKeyFilter extends OncePerRequestFilter {
 
-    // /test-nasa is gated too: it spends our NASA API quota on every call just like /ingest,
-    // and returns the raw feed, so there's no reason for an anonymous visitor to reach it
-    private static final Set<String> GATED_PATHS = Set.of("/ingest", "/test-nasa");
-
     @Value("${app.ingest-key:}")
     private String ingestKey;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        boolean isGated = GATED_PATHS.contains(request.getRequestURI());
+        // /test-nasa is gated too: it spends our NASA API quota on every call just like /ingest,
+        // and returns the raw feed, so there's no reason for an anonymous visitor to reach it
+        boolean isGated = RequestPaths.callsNasa(request);
         boolean isPreflight = HttpMethod.OPTIONS.matches(request.getMethod());
 
         if (isGated && !isPreflight && !ingestKey.isBlank()) {
             String providedKey = request.getHeader("X-Ingest-Key");
-            if (!ingestKey.equals(providedKey)) {
+            if (providedKey == null || !MessageDigest.isEqual(ingestKey.getBytes(UTF_8), providedKey.getBytes(UTF_8))) {
                 response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 return;
             }

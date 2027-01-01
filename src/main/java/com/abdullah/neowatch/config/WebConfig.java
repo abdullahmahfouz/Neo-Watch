@@ -34,16 +34,21 @@ public class WebConfig {
 
     @Bean
     public FilterRegistrationBean<CorsFilter> corsFilter() {
-        CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(Arrays.asList(allowedOrigins.split("\\s*,\\s*")));
-        config.setAllowedMethods(List.of("GET", "OPTIONS"));
-        config.setAllowedHeaders(List.of("X-Ingest-Key"));
-
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", config);
+        // /ingest is the only endpoint that changes data, so the only one that accepts POST
+        source.registerCorsConfiguration("/ingest", corsConfiguration("POST"));
+        source.registerCorsConfiguration("/**", corsConfiguration("GET"));
 
         FilterRegistrationBean<CorsFilter> registration = new FilterRegistrationBean<>(new CorsFilter(source));
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
         return registration;
+    }
+
+    private CorsConfiguration corsConfiguration(String method) {
+        CorsConfiguration config = new CorsConfiguration();
+        config.setAllowedOrigins(Arrays.asList(allowedOrigins.split("\\s*,\\s*")));
+        config.setAllowedMethods(List.of(method, "OPTIONS"));
+        config.setAllowedHeaders(List.of("X-Ingest-Key"));
+        return config;
     }
 }
