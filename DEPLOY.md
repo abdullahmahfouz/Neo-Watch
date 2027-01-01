@@ -184,6 +184,104 @@ aws apprunner start-deployment --region $BACKEND_REGION \
   --service-arn $(aws apprunner list-services --region $BACKEND_REGION --query "ServiceSummaryList[?ServiceName=='$APPRUNNER_SERVICE'].ServiceArn" --output text)
 ```
 
+## Triggering an ingest by hand
+
+`/ingest` accepts `POST` only (it used to be `GET`; any external scheduler calling it must be
+changed too):
+
+```bash
+curl -X POST -H "X-Ingest-Key: $INGEST_KEY" https://<your-apprunner-service-url>/ingest
+```
+
+## Database migrations
+
+Flyway applies `src/main/resources/db/migration` on boot, then Hibernate checks the result
+against the entities (`ddl-auto=validate`) and stops the app if they don't match.
+
+The production database was built by `ddl-auto=update`, before Flyway. On the first boot with
+Flyway, `baseline-on-migrate` sees a non-empty schema with no history, creates one table
+(`flyway_schema_history`) with a single "version 1" baseline row, and does **not** run
+`V1__baseline.sql`. No existing table or row is changed. Running the app locally with a `.env`
+that points at production does the same thing, so do the checks below before that too.
+
+### Before the first Flyway deploy
+
+1. Compare the production schema. The session is read-only; run it with the same user the app
+   uses. Connection values come from `.env`, and `psql` prompts for the password:
+
+   ```bash
+   PGOPTIONS='-c default_transaction_read_only=on' psql -h <host> -U <DB_USERNAME> -d <dbname>
+   ```
+
+   ```sql
+   -- Expect: version 10 to 18, schema "public", can_create = t, flyway_history empty
+   select current_setting('server_version') as version, current_schema() as schema,
+          has_schema_privilege(current_schema(), 'CREATE') as can_create,
+          to_regclass('flyway_schema_history') as flyway_history;
+
+   select table_name, column_name, data_type, is_nullable, is_identity
+   from information_schema.columns
+   where table_schema = current_schema()
+     and table_name in ('asteroid', 'close_approach', 'risk_snapshot')
+   order by table_name, column_name;
+
+   select conrelid::regclass as table_name, conname, pg_get_constraintdef(oid)
+   from pg_constraint
+   where connamespace = current_schema()::regnamespace and contype in ('p', 'f')
+   order by 1, 2;
+
+   -- Keep these to compare after the deploy
+   select (select count(*) from asteroid) as asteroids,
+          (select count(*) from close_approach) as approaches,
+          (select count(*) from risk_snapshot) as snapshots;
+   ```
+
+   Every column below must be there with this type. All are nullable except the three `id`s,
+   which are also the only identity columns:
+
+   | Table | Columns |
+   |---|---|
+   | `asteroid` | `id` bigint, `nasa_id` character varying, `name` character varying, `estimated_diameter_min_km` double precision, `estimated_diameter_max_km` double precision, `is_potentially_hazardous` boolean |
+   | `close_approach` | `id` bigint, `asteroid_id` bigint, `approach_date` date, `miss_distance_km` double precision, `relative_velocity_kmh` double precision, `orbiting_body` character varying |
+   | `risk_snapshot` | `id` bigint, `asteroid_id` bigint, `close_approach_id` bigint, `impact_energy_mt` double precision, `calculated_at` timestamp without time zone |
+
+   Constraints: a primary key on each `id`, and the foreign keys
+   `fke0syye82cy6mc8s3cs3mlja5u` (`close_approach.asteroid_id`),
+   `fki62ll3ydu0ydp0558gd4r9gjk` (`risk_snapshot.asteroid_id`) and
+   `fkd95jiojxqjbejminqyjnrt2xu` (`risk_snapshot.close_approach_id`).
+
+   An extra nullable `risk_snapshot.risk_score` is expected: it predates `impact_energy_mt`, and
+   `update` never drops columns. Extra columns don't stop the app. A missing column or a
+   different type does, so stop and fix that first.
+
+2. Take an RDS snapshot, and keep the current image under a second tag, because deploying
+   overwrites `latest`:
+
+   ```bash
+   aws rds create-db-snapshot --region ca-central-1 \
+     --db-instance-identifier <your-db-instance> --db-snapshot-identifier neowatch-pre-flyway
+
+   REPO=$AWS_ACCOUNT_ID.dkr.ecr.$BACKEND_REGION.amazonaws.com/$ECR_REPO
+   docker buildx imagetools create -t $REPO:pre-flyway $REPO:latest
+   ```
+
+After the deploy, the logs should say `Successfully baselined schema with version: 1`, and the
+row counts should match step 1 (unless an ingest ran in between).
+
+### Rolling back
+
+If the new version fails to start, App Runner keeps serving the old one. To go back after a
+successful deploy, point `latest` at the old image and redeploy:
+
+```bash
+docker buildx imagetools create -t $REPO:latest $REPO:pre-flyway
+aws apprunner start-deployment ...   # as in "Redeploying the backend" above
+```
+
+The database needs no change: the old version ignores `flyway_schema_history`. Leave that table
+in place, so a later Flyway deploy carries on from it. Restoring the RDS snapshot is only for
+actual data damage.
+
 ## Before this is truly public
 
 - [ ] `INGEST_KEY` set to a real secret (not left blank)

@@ -40,7 +40,7 @@ NeoWatch pulls near-Earth object (NEO) data from NASA's public feed, stores it, 
 
 ## Tech stack
 
-**Backend** — Java 21, Spring Boot 4.1 (Web MVC, Data JPA, Validation, Cache, Scheduling), PostgreSQL, Redis, Lombok, Jackson 3, JUnit 5 + Mockito + MockMvc, Maven
+**Backend** — Java 21, Spring Boot 4.1 (Web MVC, Data JPA, Validation, Cache, Scheduling), PostgreSQL, Flyway, Redis, Lombok, Jackson 3, JUnit 5 + Mockito + MockMvc, Maven
 
 **Frontend** — React 19 + Vite, Three.js (the 3D scene), Tailwind CSS v4, Motion, Phosphor Icons — plain JavaScript, no TypeScript or router
 
@@ -49,7 +49,7 @@ NeoWatch pulls near-Earth object (NEO) data from NASA's public feed, stores it, 
 ```
                     ┌─────────────────────┐
    @Scheduled       │                     │
-   (midnight) ─────▶│   AsteroidService   │◀───── GET /ingest (manual trigger)
+   (midnight) ─────▶│   AsteroidService   │◀───── POST /ingest (manual trigger)
                      │                     │
                      └──────────┬──────────┘
                                 │
@@ -74,7 +74,7 @@ GET /api/neo/* ──▶│  NeoController │──▶ AsteroidService (read me
                       (WebConfig)   (per-IP, two tiers)  (/ingest only)
 ```
 
-**Ingest path** — `IngestController` (manual, `GET /ingest`) and a `@Scheduled` cron job (`AsteroidService.ingestTodayAsteroids`, midnight daily) both call the same pipeline:
+**Ingest path** — `IngestController` (manual, `POST /ingest`) and a `@Scheduled` cron job (`AsteroidService.ingestTodayAsteroids`, midnight daily) both call the same pipeline:
 
 0. The ingest first takes a Postgres advisory lock (`pg_try_advisory_xact_lock`) and skips if another ingest holds it, so the midnight job firing on two instances at once can't insert the same asteroid twice. It then collapses any `nasaId` that already has more than one row back to its oldest row.
 1. `NasaClient.fetchTodayAsteroids()` hits NASA's `/neo/rest/v1/feed` endpoint (despite the name, it returns a rolling 7-day window) and parses the raw JSON into `Asteroid` + `CloseApproach` objects. Parsing uses Jackson's `.path()` accessor rather than `.get()`, so a field NASA omits defaults instead of blowing up the whole batch.
@@ -104,7 +104,7 @@ GET /api/neo/* ──▶│  NeoController │──▶ AsteroidService (read me
 | `GET` | `/api/neo/{id}/history` | Full close-approach history for one asteroid |
 | `GET` | `/api/neo/{id}/impact-energy` | The single highest impact energy estimate (Mt TNT) across that asteroid's recorded approaches |
 | `GET` | `/api/neo/{id}/impact-energy-history` | Every impact energy snapshot for that asteroid, oldest first |
-| `GET` | `/ingest` | Manually triggers a NASA feed ingest (same pipeline as the midnight job). Requires `X-Ingest-Key` if `INGEST_KEY` is set. Not called from the UI — an ops/debugging hook for forcing a refresh without waiting for the cron job. |
+| `POST` | `/ingest` | Manually triggers a NASA feed ingest (same pipeline as the midnight job). Requires `X-Ingest-Key` if `INGEST_KEY` is set. Not called from the UI — an ops/debugging hook for forcing a refresh without waiting for the cron job. |
 | `GET` | `/test-nasa` | Smoke-tests NASA connectivity — returns the raw feed JSON, unparsed. Requires `X-Ingest-Key` if `INGEST_KEY` is set. |
 
 ## Installation
@@ -137,7 +137,7 @@ REDIS_PASSWORD=
 
 # All optional — safe defaults, nothing to set for local dev.
 ALLOWED_ORIGINS=http://localhost:5173   # comma-separated frontend origin(s) allowed to call the API
-INGEST_KEY=                              # if set, GET /ingest requires a matching X-Ingest-Key header
+INGEST_KEY=                              # if set, POST /ingest requires a matching X-Ingest-Key header
 TRUST_PROXY_HEADERS=false                # only set true once deployed behind a proxy that sets X-Forwarded-For itself
 ```
 
@@ -149,7 +149,13 @@ TRUST_PROXY_HEADERS=false                # only set true once deployed behind a 
 $ ./mvnw spring-boot:run
 ```
 
-Starts on `localhost:8080`. Hit `GET /test-nasa` first to confirm your NASA key and network access work, then `GET /ingest` to populate the database.
+Starts on `localhost:8080`. Hit `GET /test-nasa` first to confirm your NASA key and network access work, then trigger an ingest to populate the database:
+
+```bash
+$ curl -X POST http://localhost:8080/ingest   # add -H "X-Ingest-Key: ..." if INGEST_KEY is set
+```
+
+Flyway creates the tables on first start. If `DB_URL` points at a database that already has tables (including production), the first start also adds a `flyway_schema_history` table to it; see [DEPLOY.md](DEPLOY.md#database-migrations).
 
 ### Run the frontend
 
@@ -171,10 +177,12 @@ $ ./mvnw test
 
 Runs on a fresh clone with nothing configured. Unit tests cover the ingest/upsert logic (including duplicate cleanup and the concurrent-ingest lock), impact energy estimation, NASA feed parsing, the ingest-key filter, and the controller layer (via Mockito + Spring's MockMvc slices). `AsteroidRepositoryTest` runs the cleanup queries against an in-memory H2 database, and `NeowatchApplicationTests` boots the full application context on H2 with caching off, so neither needs Postgres or Redis.
 
+`MigrationPostgresTest` checks the migrations on a real Postgres, both from empty and on top of a database `ddl-auto=update` created. It is skipped unless `TEST_POSTGRES_URL` (plus `TEST_POSTGRES_USERNAME` / `TEST_POSTGRES_PASSWORD`) points at a throwaway server. GitHub Actions runs it, the other backend tests, and the frontend lint and build on every pull request.
+
 ## Notes
 
-- `spring.jpa.hibernate.ddl-auto=update` auto-migrates the schema on boot — convenient while iterating solo, but swap for a real migration tool (Flyway/Liquibase) before this touches shared data.
-- `Asteroid.nasaId` has no unique constraint at the DB level yet; concurrent ingests are serialised by an advisory lock instead, and a unique constraint (via a real migration) is the natural next step.
+- Schema changes go in a new `src/main/resources/db/migration/V<n>__<name>.sql` file, alongside the entity change. Flyway applies it on boot, then Hibernate (`ddl-auto=validate`) refuses to start if the tables and entities disagree.
+- `Asteroid.nasaId` has no unique constraint at the DB level yet; concurrent ingests are serialised by an advisory lock instead, and a unique constraint (in a migration that first removes any duplicates) is the natural next step.
 - `RateLimitFilter`'s per-IP tracking is an in-memory map with no eviction — fine at solo-project scale, would need a real cache (e.g. Caffeine) if this saw traffic from many thousands of distinct clients.
 
 ## Contributing
