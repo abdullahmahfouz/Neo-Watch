@@ -12,7 +12,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 // Simple in-memory per-IP rate limiter. No external dependency (Bucket4j etc.) — a
@@ -36,7 +35,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final int API_LIMIT_PER_MINUTE = 120;
     private static final int STRICT_LIMIT_PER_MINUTE = 10;
     private static final long WINDOW_MILLIS = 60_000;
-    private static final Set<String> STRICT_PATHS = Set.of("/ingest", "/test-nasa");
 
     // X-Forwarded-For is attacker-controlled unless a trusted reverse proxy sits in front
     // and strips/overwrites any value a client sent — which we can't assume by default.
@@ -60,9 +58,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return;
         }
 
-        String path = request.getRequestURI();
-        boolean isStrict = STRICT_PATHS.contains(path);
-        boolean isApi = path.startsWith("/api/");
+        boolean isStrict = RequestPaths.callsNasa(request);
+        boolean isApi = RequestPaths.isApi(request);
 
         if (!isStrict && !isApi) {
             chain.doFilter(request, response);
