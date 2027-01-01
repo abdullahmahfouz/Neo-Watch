@@ -20,21 +20,19 @@ export function ImpactEnergyGauge({
 }) {
   const reduceMotion = useReducedMotion()
   const ratio = maxScore > 0 ? Math.min(score / maxScore, 1) : 0
-  const [displayScore, setDisplayScore] = useState(reduceMotion ? score : 0)
+  const [animatedScore, setAnimatedScore] = useState(0)
+  const displayScore = reduceMotion ? score : animatedScore
   const height = size === 'lg' ? 'h-2' : 'h-1.5'
   const comparison = showComparison ? formatEnergyComparison(score) : null
   const category = showCategory ? categorizeEnergyMagnitude(score) : null
 
   useEffect(() => {
-    if (reduceMotion) {
-      setDisplayScore(score)
-      return
-    }
+    if (reduceMotion) return
     const controls = animate(0, score, {
       duration: 0.9,
       delay,
       ease: [0.16, 1, 0.3, 1],
-      onUpdate: (v) => setDisplayScore(v),
+      onUpdate: (v) => setAnimatedScore(v),
     })
     return () => controls.stop()
   }, [score, delay, reduceMotion])

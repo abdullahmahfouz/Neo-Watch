@@ -11,11 +11,11 @@ function SkeletonRow() {
   )
 }
 
-export function ThreatsPanel({ rows, selectedId, onSelect, onLockNext, isLoading, hazardousOnly }) {
+export function ThreatsPanel({ rows, selectedId, onSelect, onLockNext, isLoading, isError, hazardousOnly }) {
   return (
     <SidePanelShell
       title={hazardousOnly ? 'Hazardous Alerts' : 'Asteroids to Watch'}
-      subtitle={!isLoading ? `${rows.length} object${rows.length === 1 ? '' : 's'} sorted by estimated impact energy` : undefined}
+      subtitle={!isLoading && !isError ? `${rows.length} object${rows.length === 1 ? '' : 's'} sorted by estimated impact energy` : undefined}
       count={rows.length}
       onLockNext={onLockNext}
     >
@@ -26,7 +26,7 @@ export function ThreatsPanel({ rows, selectedId, onSelect, onLockNext, isLoading
 
       {!isLoading && rows.length === 0 && (
         <p className="px-3.5 py-6 text-center text-xs text-[var(--color-signal)]">
-          No asteroids to display in this window.
+          {isError ? 'Asteroid data couldn’t be loaded.' : 'No asteroids to display in this window.'}
         </p>
       )}
 

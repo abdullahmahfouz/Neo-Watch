@@ -68,7 +68,9 @@ export function ImpactView({ selectedRow, maxScore, onBack }) {
               {status === 'loading' && <SkeletonBlock />}
               {status !== 'loading' && history.length === 0 && (
                 <p className="text-sm text-[var(--color-signal)]">
-                  No recorded approaches for this object.
+                  {status === 'error'
+                    ? 'Approach history couldn’t be loaded.'
+                    : 'No recorded approaches for this object.'}
                 </p>
               )}
               {status !== 'loading' && history.length > 0 && (
@@ -108,7 +110,9 @@ export function ImpactView({ selectedRow, maxScore, onBack }) {
               {status === 'loading' && <SkeletonBlock />}
               {status !== 'loading' && impactEnergyHistory.length === 0 && (
                 <p className="text-sm text-[var(--color-signal)]">
-                  No impact energy snapshots recorded yet. Check back after the next daily update.
+                  {status === 'error'
+                    ? 'Impact energy trend couldn’t be loaded.'
+                    : 'No impact energy snapshots recorded yet. Check back after the next daily update.'}
                 </p>
               )}
               {status !== 'loading' && impactEnergyHistory.length > 0 && (

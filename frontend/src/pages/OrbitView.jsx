@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { Target, WarningCircle } from '@phosphor-icons/react'
 import { TopNav } from '../components/hud/TopNav'
 import { SideNav } from '../components/hud/SideNav'
@@ -12,6 +12,7 @@ import { SceneErrorBoundary } from '../three/SceneErrorBoundary'
 import { ImpactView } from './ImpactView'
 import { ArchiveView } from './ArchiveView'
 import { Footer } from '../components/Footer'
+import { LoadErrorNotice } from '../components/LoadErrorNotice'
 import { useAsteroidData } from '../hooks/useAsteroidData'
 
 // Three.js (~600kB) is split into its own chunk so it doesn't block the
@@ -21,7 +22,7 @@ const SystemScene = lazy(() =>
 )
 
 export function OrbitView() {
-  const { rows, status, error, reload } = useAsteroidData()
+  const { rows, status, reload } = useAsteroidData()
   const [hazardousOnly, setHazardousOnly] = useState(false)
   const [selectedId, setSelectedId] = useState(null)
   const [activeView, setActiveView] = useState('orbit')
@@ -45,23 +46,20 @@ export function OrbitView() {
   // still corrected back to a real row if the current selection gets
   // filtered out from under it (e.g. the "Hazardous only" toggle), since
   // that's a side effect of filtering, not a deliberate deselect.
-  const didAutoSelect = useRef(false)
-  useEffect(() => {
-    if (filteredRows.length === 0) {
-      setSelectedId(null)
-      return
-    }
-    if (selectedId == null) {
-      if (!didAutoSelect.current) {
-        didAutoSelect.current = true
-        setSelectedId(filteredRows[0].asteroid.id)
-      }
-      return
-    }
-    if (!filteredRows.some((r) => r.asteroid.id === selectedId)) {
+  //
+  // Adjusted during render rather than in an effect, so a frame with a stale
+  // or missing selection is never painted.
+  const [didAutoSelect, setDidAutoSelect] = useState(false)
+  if (filteredRows.length === 0) {
+    if (selectedId != null) setSelectedId(null)
+  } else if (selectedId == null) {
+    if (!didAutoSelect) {
+      setDidAutoSelect(true)
       setSelectedId(filteredRows[0].asteroid.id)
     }
-  }, [filteredRows, selectedId])
+  } else if (!filteredRows.some((r) => r.asteroid.id === selectedId)) {
+    setSelectedId(filteredRows[0].asteroid.id)
+  }
 
   // Shared step for both the desktop "Next asteroid" button and the mobile
   // chip's swipe/arrow gestures — one asteroid list, one notion of "next".
@@ -197,21 +195,7 @@ export function OrbitView() {
                       an empty flex-1 here would just fight the scroll container for height. */}
                   <div className="hidden lg:block lg:flex-1" />
 
-                  {status === 'error' && (
-                    <div className="pointer-events-auto mx-auto flex flex-wrap items-center gap-3 border border-[var(--color-amber)]/50 bg-[var(--color-panel)]/90 px-4 py-3 backdrop-blur-md">
-                      <WarningCircle size={16} className="shrink-0 text-[var(--color-amber)]" />
-                      <span className="text-xs text-[var(--color-bone)]">
-                        Asteroid data couldn&rsquo;t be loaded.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={reload}
-                        className="min-h-9 border border-[var(--color-line-strong)] px-3 text-xs font-semibold text-[var(--color-bone)] transition-colors hover:border-[var(--color-amber)] hover:text-[var(--color-amber)]"
-                      >
-                        Try again
-                      </button>
-                    </div>
-                  )}
+                  {status === 'error' && <LoadErrorNotice onRetry={reload} />}
 
                   {selectedRow && (
                     <div className="mx-auto w-full max-w-3xl px-4">
@@ -253,6 +237,7 @@ export function OrbitView() {
                       onSelect={setSelectedId}
                       onLockNext={lockNext}
                       isLoading={isLoading}
+                      isError={status === 'error'}
                       hazardousOnly={hazardousOnly}
                     />
                   )}
@@ -274,6 +259,7 @@ export function OrbitView() {
                 maxScore={maxScore}
                 status={status}
                 hazardousOnly={hazardousOnly}
+                onRetry={reload}
                 onViewDetails={viewDetails}
               />
             )}
