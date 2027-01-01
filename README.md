@@ -191,4 +191,4 @@ Solo project, no formal process yet. Bug reports and suggestions are welcome as 
 
 ## License
 
-No license has been chosen for this project yet — all rights reserved by default until one is added.
+[MIT](LICENSE). This covers the code only: the Earth textures in `frontend/public/textures` are third-party images and keep their own terms.
