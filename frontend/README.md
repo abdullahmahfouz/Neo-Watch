@@ -75,5 +75,4 @@ the final Amplify URL.
 
 ## License
 
-See the [root README](../README.md#license) — no license has been chosen for
-this project yet.
+MIT. See the [root README](../README.md#license).
