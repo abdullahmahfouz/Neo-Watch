@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import { Target, WarningCircle } from '@phosphor-icons/react'
 import { TopNav } from '../components/hud/TopNav'
 import { SideNav } from '../components/hud/SideNav'
@@ -29,6 +29,7 @@ export function OrbitView() {
   const [previousView, setPreviousView] = useState('orbit')
   const [rightPanel, setRightPanel] = useState('threats')
   const [sceneUnavailable, setSceneUnavailable] = useState(false)
+  const focusAreaRef = useRef(null)
 
   const filteredRows = useMemo(() => {
     if (!hazardousOnly) return rows
@@ -144,6 +145,7 @@ export function OrbitView() {
                     selectedId={selectedId}
                     onSelect={setSelectedId}
                     onUnavailable={() => setSceneUnavailable(true)}
+                    focusAreaRef={focusAreaRef}
                   />
                 </SceneErrorBoundary>
               </Suspense>
@@ -158,7 +160,11 @@ export function OrbitView() {
           </div>
         )}
 
-        <div className="relative z-10 flex h-full flex-col">
+        {/* These layout boxes cover the whole 3D scene, so in the orbit view they let the
+            pointer through to it and only the panels themselves catch clicks. */}
+        <div
+          className={`relative z-10 flex h-full flex-col ${activeView === 'orbit' ? 'pointer-events-none' : ''}`}
+        >
           <TopNav
             activeTab={activeTab}
             onHome={goHome}
@@ -192,13 +198,14 @@ export function OrbitView() {
                   {/* This spacer only matters on lg+, where the 3D scene fills the screen
                       behind an absolutely-sized column and justify-between pins the card/HUD
                       to the bottom. On mobile the column is a normal scrolling flow instead, so
-                      an empty flex-1 here would just fight the scroll container for height. */}
-                  <div className="hidden lg:block lg:flex-1" />
+                      an empty flex-1 here would just fight the scroll container for height.
+                      The scene also centres itself in whatever space this leaves. */}
+                  <div ref={focusAreaRef} className="hidden lg:block lg:flex-1" />
 
                   {status === 'error' && <LoadErrorNotice onRetry={reload} />}
 
                   {selectedRow && (
-                    <div className="mx-auto w-full max-w-3xl px-4">
+                    <div className="pointer-events-auto mx-auto w-full max-w-3xl px-4">
                       {/* Mobile: a one-line tappable summary so the globe stays the main
                           event. Desktop: the full metrics card, which there's room for. */}
                       <div className="lg:hidden">
